@@ -7,6 +7,8 @@ def check(expression, message):
     if not expression: raise AssertionError(message)
 
 def main():
+    from check_privacy import scan
+    scan()
     ap=argparse.ArgumentParser()
     ap.add_argument('--pdf',type=Path,help='Optional: uploaded SPHA_20260817.pdf to verify byte-level SHA-256')
     args=ap.parse_args()
