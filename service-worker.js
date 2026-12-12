@@ -1,46 +1,51 @@
 /* HAVA v2.6.3: network-first documents, data, CSS and JavaScript; offline cache for reviewed static resources. */
-const CACHE='hava-dmc-v2.6.3';
+const CACHE='hava-dmc-v2.6.3-privacy2';
 const CORE=['./','./index.html','./app.js','./style.css','./data/content.js',
   './data/quality.js','./data/sales.js','./assets/units.js','./assets/site-nav-v26.css',
   './assets/icon.svg','./manifest.webmanifest','./units.html','./drawings.html',
   './quality.html','./chinese.html'];
 const THUMBS=Array.from({length:11},(_,i)=>`./plans/thumb-${77+i}.webp`);
-self.addEventListener('install',event=>event.waitUntil(
-  caches.open(CACHE).then(c=>c.addAll([...CORE,...THUMBS])).then(()=>self.skipWaiting())
-));
-self.addEventListener('activate',event=>event.waitUntil(
-  caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('hava-dmc-')&&k!==CACHE).map(k=>caches.delete(k))))
-    .then(()=>self.clients.claim())
-));
+const scope=self.registration.scope;
+const sensitive=new Set(['chinese.html','data/content.js'].map(path=>new URL(path,scope).pathname));
+async function refresh(request,cache) {
+  const url=new URL(request.url);
+  const privateText=sensitive.has(url.pathname);
+  if(privateText) url.search='?v=2.6.3-privacy2';
+  const response=await fetch(privateText?url.href:request,{cache:'no-store'});
+  if(!response.ok) throw Error('HTTP '+response.status);
+  if(privateText && !(await response.clone().text()).includes('本站已隱藏具體單位及不分割份數')){
+    throw Error('Unverified DMC version');
+  }
+  const key=new URL(request.url);
+  key.search='';
+  try { await cache.put(key.href,response.clone()); } catch {}
+  return response;
+}
+self.addEventListener('install',event=>event.waitUntil((async()=>{
+  const cache=await caches.open(CACHE);
+  await Promise.allSettled([...CORE,...THUMBS].map(path=>refresh(new Request(new URL(path,scope)),cache)));
+  await self.skipWaiting();
+})()));
+self.addEventListener('activate',event=>event.waitUntil((async()=>{
+  const keys=await caches.keys();
+  await Promise.all(keys.filter(k=>k.startsWith('hava-dmc-')&&k!==CACHE).map(k=>caches.delete(k)));
+  await self.clients.claim();
+})()));
 self.addEventListener('fetch',event=>{
   const request=event.request;
+  if(request.method!=='GET'||!request.url.startsWith(scope)||request.headers.has('range'))return;
   const url=new URL(request.url);
-  if(request.method!=='GET'||url.origin!==self.location.origin)return;
-  // Queries (e.g. ?v=2.6.3) must not return stale ?v=2.5.7 assets.
-  const executable=/\.(?:js|css|json|html|webmanifest)$/i.test(url.pathname);
-  const critical=request.mode==='navigate'||executable||url.pathname.endsWith('/');
-  if(critical){
-    event.respondWith(fetch(request).then(response=>{
-      if(response.ok){
-        const copy=response.clone();
-        event.waitUntil(caches.open(CACHE).then(cache=>cache.put(request,copy)));
-      }
-      return response;
-    }).catch(async()=>{
-      const cache=await caches.open(CACHE);
-      const hit=await cache.match(request)||await cache.match(request,{ignoreSearch:true});
-      // Never serve index.html as a replacement for a missing script, style or JSON.
+  const critical=request.mode==='navigate'||/\.(js|css|json|html|webmanifest)$/i.test(url.pathname)||url.pathname.endsWith('/');
+  event.respondWith((async()=>{
+    const cache=await caches.open(CACHE);
+    url.search='';
+    if(!critical){
+      const hit=await cache.match(url.href);
       if(hit)return hit;
-      if(request.mode==='navigate')return (await cache.match('./index.html'))||Response.error();
-      return Response.error();
-    }));
-    return;
-  }
-  event.respondWith(caches.match(request).then(cached=>cached||fetch(request).then(response=>{
-    if(response.ok){
-      const copy=response.clone();
-      event.waitUntil(caches.open(CACHE).then(cache=>cache.put(request,copy)));
     }
-    return response;
-  })));
+    try{return await refresh(request,cache);}
+    catch{
+      return (await cache.match(url.href))||Response.error();
+    }
+  })());
 });
